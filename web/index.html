@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Chơi Lô Tô Việt Nam LAN</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body data-role="player">
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-icon">90</div>
+      <div>
+        <h1>LÔ TÔ VIỆT NAM</h1>
+        <small id="playerHeaderInfo">Đang kết nối phòng...</small>
+      </div>
+    </div>
+
+    <div class="topbar-right">
+      <button class="btn btn-ghost btn-sm" id="soundToggleBtn" type="button">🔊 Âm thanh: Bật</button>
+      <select id="voiceModeSelect" class="btn btn-ghost btn-sm" style="color:#fff;background:rgba(153,27,27,0.85);">
+        <option value="rao" selected>🎤 Rao lô tô</option>
+        <option value="fast">🗣️ Đọc số nhanh</option>
+        <option value="mute_voice">🔇 Tắt giọng đọc</option>
+      </select>
+      <button class="btn btn-ghost btn-sm" id="editNameBtn" type="button">✏️ Sửa tên / Tham gia</button>
+      <span class="status-pill waiting" id="statusPill">Đang chờ</span>
+    </div>
+  </header>
+
+  <main class="layout player-layout">
+    <!-- Khu vực tờ vé -->
+    <section class="stack player-main">
+      <div class="waiting-banner" id="waitingBanner"></div>
+
+      <div class="card player-toolbar" id="finishedBanner" style="display:none;background:#dcfce7;border-color:#4ade80;">
+        <span style="font-weight:700;color:#166534;font-size:13px;">🎉 Ván này đã có người KINH! Bạn có thể thoát ván để ghi danh vào vòng đợi ván mới.</span>
+        <button class="btn btn-primary btn-sm" id="exitFinishedBtn" type="button">🚪 Thoát ván &amp; Quay lại ghi danh</button>
+      </div>
+
+      <div class="card player-toolbar" id="waitingToolbar" style="display:none;">
+        <div class="ticket-count-bar">
+          <span>Số tờ vé của bạn:</span>
+          <div id="ticketCountBtns" style="display:flex;gap:6px;"></div>
+        </div>
+        <span style="font-size:12px;color:var(--muted);">Chọn màu (8 màu) hoặc đổi tờ thoải mái trước khi Host bắt đầu.</span>
+      </div>
+
+      <div class="tickets-grid" id="ticketsGrid" data-count="1"></div>
+    </section>
+
+    <!-- Sidebar phụ trên màn hình PC Player -->
+    <aside class="stack player-sidebar">
+      <div class="card player-number-box">
+        <div class="card-title" style="justify-content:center;margin-bottom:6px;">Số vừa gọi</div>
+        <div class="big-ball" id="bigBall">--</div>
+        <div class="draw-count" id="drawCountText" style="margin-bottom:4px;">Đã bốc: 0 / 90</div>
+        <div class="callout-phrase" id="calloutPhrase">Đang chờ Host bốc số...</div>
+        <div class="recent-row">
+          <span class="recent-label">5 số gần nhất:</span>
+          <div id="recentNumbers" style="display:flex;gap:5px;flex-wrap:wrap;justify-content:center;"></div>
+        </div>
+      </div>
+
+      <div class="card sidebar-players">
+        <div class="card-title">
+          <span>Người chơi</span>
+          <span id="playerCountBadge" class="badge badge-ticket">0 người</span>
+        </div>
+        <ul class="player-list" id="playerList"></ul>
+      </div>
+
+      <div class="card sidebar-chat">
+        <div class="card-title">Chat & Cà khịa nhanh</div>
+        <div class="quick-chat-btns" id="quickChatBtns"></div>
+        <div class="chat-feed" id="chatFeed"></div>
+        <form class="chat-form" id="chatForm">
+          <input type="text" id="chatInput" placeholder="Gửi tin nhắn..." maxlength="120" autocomplete="off">
+          <button class="btn btn-primary btn-sm" type="submit">Gửi</button>
+        </form>
+      </div>
+    </aside>
+  </main>
+
+  <!-- Modal Tham gia phòng & Sửa tên -->
+  <div class="modal-backdrop open" id="joinModal">
+    <div class="modal-card" style="max-width:460px;">
+      <h2 id="joinModalTitle">🏮 Tham gia phòng Lô Tô</h2>
+      <div id="joinStatusNotice" class="join-notice" style="display:none;"></div>
+      <form id="joinForm">
+        <div class="form-group">
+          <label for="playerNameInput">Tên hiển thị của bạn</label>
+          <input type="text" id="playerNameInput" placeholder="Ví dụ: Anh Bình, Chị Hoa..." maxlength="24" required autocomplete="off">
+        </div>
+        <div class="form-group" id="joinTicketGroup">
+          <label>Chọn số lượng tờ vé</label>
+          <div id="joinTicketCount" style="display:flex;gap:8px;"></div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px;">
+          <button class="btn btn-primary btn-lg" id="joinSubmitBtn" style="width:100%;" type="submit">🎟️ Tham gia phòng</button>
+          <button class="btn btn-outline" id="spectateBtn" style="width:100%;display:none;" type="button">👁️ Xem trực tiếp (Chờ ván mới)</button>
+          <button class="btn btn-outline" id="closeJoinModalBtn" style="width:100%;display:none;" type="button">Quay lại bàn chơi</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <canvas id="confettiCanvas" class="confetti-canvas"></canvas>
+
+  <!-- Modal Dò chéo công khai khi có người bấm KINH -->
+  <div class="modal-backdrop" id="kinhModal">
+    <div class="modal-card">
+      <div class="kinh-meme-hero" id="kinhMemeHero"></div>
+      <h2 id="kinhModalTitle">KIỂM TRA VÉ KINH!</h2>
+      <p id="kinhModalDesc" style="text-align:center;font-weight:600;margin-bottom:4px;"></p>
+      <p id="kinhMemeCaption" class="kinh-meme-caption"></p>
+      <div class="kinh-numbers" id="kinhModalNumbers"></div>
+      <div id="kinhModalTicket" style="margin-top:12px;"></div>
+      <div style="display:flex;justify-content:center;gap:10px;margin-top:16px;flex-wrap:wrap;">
+        <button class="btn btn-green" id="kinhExitToJoinBtn" type="button" style="display:none;">🚪 Thoát ván &amp; Quay lại ghi danh</button>
+        <button class="btn btn-primary" id="closeKinhModalBtn" type="button">Đóng</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

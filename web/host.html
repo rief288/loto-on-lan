@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Host — Lô Tô Việt Nam LAN</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body data-role="host">
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-icon">90</div>
+      <div>
+        <h1>LÔ TÔ VIỆT NAM — HOST</h1>
+        <small id="roundLabel">Ván 1 • Chạy nội bộ qua mạng LAN</small>
+      </div>
+    </div>
+
+    <div class="topbar-right">
+      <div class="lan-box">
+        <span>Link người chơi:</span>
+        <span class="lan-url" id="playUrlText">Đang tải...</span>
+        <button class="btn btn-gold btn-sm" id="copyLinkBtn" type="button">Copy Link</button>
+      </div>
+      <a class="btn btn-ghost btn-sm" href="/" target="_blank">Mở tab Player</a>
+      <span class="status-pill waiting" id="statusPill">Đang chờ</span>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="stack">
+      <div class="waiting-banner" id="waitingBanner"></div>
+
+      <!-- Bốc số & Điều khiển -->
+      <div class="card draw-stage">
+        <div class="big-ball-wrap">
+          <div class="big-ball" id="bigBall">--</div>
+          <div class="draw-count" id="drawCountText">Đã bốc: 0 / 90</div>
+        </div>
+
+        <div>
+          <div class="callout-phrase" id="calloutPhrase">Bấm "BỐC SỐ" hoặc nhấn phím Space để bắt đầu!</div>
+          <div class="recent-row">
+            <span class="recent-label">5 số gần nhất:</span>
+            <div id="recentNumbers" style="display:flex;gap:6px;flex-wrap:wrap;"></div>
+          </div>
+
+          <div class="host-controls">
+            <button class="btn btn-primary btn-lg" id="drawBtn" type="button">🎲 BỐC SỐ (Space)</button>
+
+            <div class="auto-group">
+              <button class="btn btn-green" id="autoDrawBtn" type="button">▶ Tự động bốc</button>
+              <select id="autoIntervalSelect" title="Tốc độ bốc tự động">
+                <option value="3000">3 giây</option>
+                <option value="5000" selected>5 giây</option>
+                <option value="7000">7 giây</option>
+              </select>
+            </div>
+
+            <button class="btn btn-outline" id="soundToggleBtn" type="button">🔊 Âm thanh: Bật</button>
+            <select id="voiceModeSelect" class="btn btn-outline" style="padding:7px 10px;">
+              <option value="rao" selected>🎤 Rao lô tô</option>
+              <option value="fast">🗣️ Đọc số nhanh</option>
+              <option value="mute_voice">🔇 Tắt giọng đọc</option>
+            </select>
+
+            <button class="btn btn-danger" id="resetBtn" type="button">🔄 Ván mới</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Bảng số 1-90 -->
+      <div class="card">
+        <div class="card-title">
+          <span>Bảng số 1 – 90</span>
+          <span style="font-size:12px;color:var(--muted);font-weight:500;">Số màu đỏ đậm là số vừa bốc</span>
+        </div>
+        <div class="master-board" id="masterBoard"></div>
+      </div>
+    </section>
+
+    <!-- Sidebar phải -->
+    <aside class="stack">
+      <div class="card">
+        <div class="card-title">Cài đặt phòng</div>
+        <div class="setting-row">
+          <span>Số vé tối đa / người</span>
+          <select id="maxTicketsSelect">
+            <option value="1">1 tờ</option>
+            <option value="2">2 tờ</option>
+            <option value="3">3 tờ</option>
+            <option value="4" selected>4 tờ</option>
+          </select>
+        </div>
+        <div class="setting-row">
+          <span>Tự động dò số (Tự đánh dấu)</span>
+          <label class="switch">
+            <input type="checkbox" id="autoHighlightToggle">
+          </label>
+        </div>
+        <div class="setting-row">
+          <span>Báo số người đang "Chờ"</span>
+          <label class="switch">
+            <input type="checkbox" id="waitingHintToggle" checked>
+          </label>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>Người chơi trong phòng</span>
+          <span id="playerCountBadge" class="badge badge-ticket">0 người</span>
+        </div>
+        <ul class="player-list" id="playerList"></ul>
+      </div>
+
+      <div class="card">
+        <div class="card-title">Chat & Cà khịa</div>
+        <div class="quick-chat-btns" id="quickChatBtns"></div>
+        <div class="chat-feed" id="chatFeed"></div>
+        <form class="chat-form" id="chatForm">
+          <input type="text" id="chatInput" placeholder="Nhắn với cả phòng..." maxlength="120" autocomplete="off">
+          <button class="btn btn-primary btn-sm" type="submit">Gửi</button>
+        </form>
+      </div>
+    </aside>
+  </main>
+
+  <canvas id="confettiCanvas" class="confetti-canvas"></canvas>
+
+  <!-- Modal Dò chéo công khai khi có người bấm KINH -->
+  <div class="modal-backdrop" id="kinhModal">
+    <div class="modal-card">
+      <div class="kinh-meme-hero" id="kinhMemeHero"></div>
+      <h2 id="kinhModalTitle">KIỂM TRA VÉ KINH!</h2>
+      <p id="kinhModalDesc" style="text-align:center;font-weight:600;margin-bottom:4px;"></p>
+      <p id="kinhMemeCaption" class="kinh-meme-caption"></p>
+      <div class="kinh-numbers" id="kinhModalNumbers"></div>
+      <div id="kinhModalTicket" style="margin-top:12px;"></div>
+      <div style="display:flex;justify-content:center;gap:10px;margin-top:16px;">
+        <button class="btn btn-primary" id="closeKinhModalBtn" type="button">Đóng</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+  <script src="/app.js"></script>
+</body>
+</html>
