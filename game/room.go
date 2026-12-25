@@ -40,15 +40,17 @@ type KinhResult struct {
 }
 
 type RoomStateSnapshot struct {
-	Round        int            `json:"round"`
-	Status       string         `json:"status"` // "waiting", "playing", "paused", "finished"
-	Settings     RoomSettings   `json:"settings"`
-	DrawnNumbers []int          `json:"drawn_numbers"`
-	LastNumber   int            `json:"last_number"`
-	Players      []*Player      `json:"players"`
-	Queued       []QueuedPlayer `json:"queued_players"`
-	TicketPool   []Ticket       `json:"ticket_pool"`
-	WaitingCount int            `json:"waiting_count"`
+	Round         int            `json:"round"`
+	Status        string         `json:"status"` // "waiting", "playing", "paused", "finished"
+	Settings      RoomSettings   `json:"settings"`
+	DrawnNumbers  []int          `json:"drawn_numbers"`
+	LastNumber    int            `json:"last_number"`
+	Players       []*Player      `json:"players"`
+	Queued        []QueuedPlayer `json:"queued_players"`
+	TicketPool    []Ticket       `json:"ticket_pool"`
+	PoolTotal     int            `json:"pool_total"`
+	PoolRemaining int            `json:"pool_remaining"`
+	WaitingCount  int            `json:"waiting_count"`
 }
 
 type Room struct {
@@ -60,6 +62,8 @@ type Room struct {
 	drawnNumbers   []int
 	drawnMap       map[int]bool
 	ticketPool     []Ticket
+	usedTickets    map[string]bool
+	usedRows       map[string]bool
 	players        map[string]*Player
 	nextRoundQueue map[string]QueuedPlayer
 }
@@ -78,7 +82,7 @@ func NewRoom() *Room {
 		nextRoundQueue: make(map[string]QueuedPlayer),
 	}
 	r.resetPool()
-	r.ticketPool = GenerateTicketPool(r.round)
+	r.ticketPool, r.usedTickets, r.usedRows = GenerateTicketPoolWithTracking(r.round)
 	return r
 }
 
@@ -126,39 +130,48 @@ func (r *Room) syncPlayerTicketsLocked(p *Player) {
 	p.Tickets = owned
 }
 
+// assignOneTicketLocked phát NGẪU NHIÊN 1 tờ trống trong kho 48 tờ (không trùng với người khác).
+// Ưu tiên chọn màu mà người chơi hiện tại chưa cầm để dễ phân biệt khi chơi 2–4 tờ.
+// Nếu hết sạch 48 tờ, tự sinh thêm 1 cặp 2 tờ bù trừ 1–90 không trùng vé & không trùng hàng 5 số.
 func (r *Room) assignOneTicketLocked(p *Player) {
 	usedColors := make(map[string]bool)
 	for _, t := range p.Tickets {
 		usedColors[t.Color] = true
 	}
 
-	for i := range r.ticketPool {
-		if r.ticketPool[i].OwnerID == "" && !usedColors[r.ticketPool[i].Color] {
-			r.ticketPool[i].OwnerID = p.ID
-			r.ticketPool[i].OwnerName = p.Name
-			r.ticketPool[i].Marked = []int{}
-			r.syncPlayerTicketsLocked(p)
-			return
-		}
-	}
+	var diffColorFree []int
+	var anyFree []int
 	for i := range r.ticketPool {
 		if r.ticketPool[i].OwnerID == "" {
-			r.ticketPool[i].OwnerID = p.ID
-			r.ticketPool[i].OwnerName = p.Name
-			r.ticketPool[i].Marked = []int{}
-			r.syncPlayerTicketsLocked(p)
-			return
+			anyFree = append(anyFree, i)
+			if !usedColors[r.ticketPool[i].Color] {
+				diffColorFree = append(diffColorFree, i)
+			}
 		}
 	}
-	sheetNo := len(r.ticketPool) + 1
-	c := TicketPalette[(sheetNo-1)%len(TicketPalette)]
-	t := GenerateTicket(fmt.Sprintf("R%d-S%02d", r.round, sheetNo), c.Hex)
-	t.SheetNumber = sheetNo
-	t.ColorName = c.Name
-	t.OwnerID = p.ID
-	t.OwnerName = p.Name
-	t.Marked = []int{}
-	r.ticketPool = append(r.ticketPool, t)
+
+	pickPool := anyFree
+	if len(diffColorFree) > 0 {
+		pickPool = diffColorFree
+	}
+	if len(pickPool) > 0 {
+		chosenIdx := pickPool[randomIntn(len(pickPool))]
+		r.ticketPool[chosenIdx].OwnerID = p.ID
+		r.ticketPool[chosenIdx].OwnerName = p.Name
+		r.ticketPool[chosenIdx].Marked = []int{}
+		r.syncPlayerTicketsLocked(p)
+		return
+	}
+
+	// Kho 48 tờ đã hết -> tự động mở rộng thêm 1 cặp 2 tờ bù trừ 1–90 duy nhất
+	nextSheet := len(r.ticketPool) + 1
+	c := TicketPalette[((nextSheet-1)/2)%len(TicketPalette)]
+	idA := fmt.Sprintf("R%d-S%02d", r.round, nextSheet)
+	idB := fmt.Sprintf("R%d-S%02d", r.round, nextSheet+1)
+	tA, tB := GenerateUniqueTicketPair(idA, idB, c.Hex, c.Name, nextSheet, nextSheet+1, r.usedTickets, r.usedRows)
+	tA.OwnerID = p.ID
+	tA.OwnerName = p.Name
+	r.ticketPool = append(r.ticketPool, tA, tB)
 	r.syncPlayerTicketsLocked(p)
 }
 
@@ -188,8 +201,6 @@ func (r *Room) setPlayerTicketCountLocked(p *Player, count int) {
 	}
 }
 
-// JoinPlayer trả về (player, ok, statusMsg).
-// Khi ván cũ đã kết thúc (status == "finished"), người chơi ghi danh sẽ được đưa vào hàng chờ ván mới (statusMsg == "queued").
 func (r *Room) JoinPlayer(id, name string, ticketCount int) (*Player, bool, string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -204,7 +215,6 @@ func (r *Room) JoinPlayer(id, name string, ticketCount int) (*Player, bool, stri
 		ticketCount = r.settings.MaxTickets
 	}
 
-	// Người chơi đã tham gia từ trước trong ván này -> tiếp tục & cho sửa tên
 	if p, exists := r.players[id]; exists {
 		p.Name = name
 		for i := range r.ticketPool {
@@ -220,7 +230,6 @@ func (r *Room) JoinPlayer(id, name string, ticketCount int) (*Player, bool, stri
 		return p, true, ""
 	}
 
-	// Nếu ván đã kết thúc ("finished"), cho người chơi ghi danh trước vào vòng đợi ván mới
 	if r.status == "finished" {
 		r.nextRoundQueue[id] = QueuedPlayer{
 			ID:          id,
@@ -230,7 +239,6 @@ func (r *Room) JoinPlayer(id, name string, ticketCount int) (*Player, bool, stri
 		return nil, true, "queued"
 	}
 
-	// Không cho người mới tham gia giữa chừng khi đang chơi
 	if r.status != "waiting" {
 		return nil, false, "Chủ phòng đã bắt đầu rao số, bạn không thể tham gia giữa ván. Vui lòng chờ ván mới!"
 	}
@@ -248,7 +256,6 @@ func (r *Room) JoinPlayer(id, name string, ticketCount int) (*Player, bool, stri
 	return p, true, ""
 }
 
-// LeavePlayer cho phép người chơi thoát khỏi ván đã kết thúc (hoặc phòng đợi) để quay lại cửa sổ ghi danh
 func (r *Room) LeavePlayer(playerID string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -269,7 +276,6 @@ func (r *Room) LeavePlayer(playerID string) bool {
 	return true
 }
 
-// ToggleMark ghi lại hoặc bỏ đánh dấu 1 số trên tờ vé (dùng cho chế độ tự dò tay)
 func (r *Room) ToggleMark(playerID, ticketID string, num int) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -284,7 +290,6 @@ func (r *Room) ToggleMark(playerID, ticketID string, num int) bool {
 
 	for i := range r.ticketPool {
 		if r.ticketPool[i].ID == ticketID && r.ticketPool[i].OwnerID == playerID {
-			// Kiểm tra số có nằm trên tờ vé này không
 			foundOnTicket := false
 			for row := 0; row < 9 && !foundOnTicket; row++ {
 				for col := 0; col < 9; col++ {
@@ -298,7 +303,6 @@ func (r *Room) ToggleMark(playerID, ticketID string, num int) bool {
 				return false
 			}
 
-			// Bật / tắt đánh dấu
 			marked := r.ticketPool[i].Marked
 			idx := -1
 			for k, v := range marked {
@@ -345,6 +349,8 @@ func (r *Room) SetPlayerOffline(id string) {
 	}
 }
 
+// RerollTicket đổi ngẫu nhiên sang 1 tờ trống khác cùng màu trong kho 48 tờ (không trùng ai).
+// Nếu màu đó đã hết tờ trống, tự sinh lại bộ số mới không trùng vé / hàng 5 số trên tờ hiện tại.
 func (r *Room) RerollTicket(playerID, ticketID, newColor string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -373,23 +379,27 @@ func (r *Room) RerollTicket(playerID, ticketID, newColor string) bool {
 		targetColor = newColor
 	}
 
+	var candidates []int
 	for i := range r.ticketPool {
 		if i != oldIdx && r.ticketPool[i].OwnerID == "" && r.ticketPool[i].Color == targetColor {
-			r.ticketPool[oldIdx].OwnerID = ""
-			r.ticketPool[oldIdx].OwnerName = ""
-			r.ticketPool[oldIdx].Marked = []int{}
-			r.ticketPool[i].OwnerID = playerID
-			r.ticketPool[i].OwnerName = p.Name
-			r.ticketPool[i].Marked = []int{}
-			r.syncPlayerTicketsLocked(p)
-			return true
+			candidates = append(candidates, i)
 		}
+	}
+	if len(candidates) > 0 {
+		chosenIdx := candidates[randomIntn(len(candidates))]
+		r.ticketPool[oldIdx].OwnerID = ""
+		r.ticketPool[oldIdx].OwnerName = ""
+		r.ticketPool[oldIdx].Marked = []int{}
+		r.ticketPool[chosenIdx].OwnerID = playerID
+		r.ticketPool[chosenIdx].OwnerName = p.Name
+		r.ticketPool[chosenIdx].Marked = []int{}
+		r.syncPlayerTicketsLocked(p)
+		return true
 	}
 
 	old := r.ticketPool[oldIdx]
-	fresh := GenerateTicket(old.ID, targetColor)
-	fresh.SheetNumber = old.SheetNumber
-	fresh.ColorName = colorNameByHex(targetColor)
+	unregisterTicketSignatures(old, r.usedTickets, r.usedRows)
+	fresh := GenerateUniqueTicket(old.ID, targetColor, colorNameByHex(targetColor), old.SheetNumber, r.usedTickets, r.usedRows)
 	fresh.OwnerID = old.OwnerID
 	fresh.OwnerName = old.OwnerName
 	fresh.Marked = []int{}
@@ -538,9 +548,8 @@ func (r *Room) ResetGame() {
 	r.status = "waiting"
 	r.resetPool()
 
-	// Xóa người chơi cũ (chống AFK), chỉ tự động đưa những ai đã chủ động ghi danh sẵn vào vòng đợi mới
 	r.players = make(map[string]*Player)
-	r.ticketPool = GenerateTicketPool(r.round)
+	r.ticketPool, r.usedTickets, r.usedRows = GenerateTicketPoolWithTracking(r.round)
 
 	for _, qp := range r.nextRoundQueue {
 		p := &Player{
@@ -608,6 +617,13 @@ func (r *Room) Snapshot() RoomStateSnapshot {
 		queuedList = append(queuedList, qp)
 	}
 
+	remaining := 0
+	for _, t := range r.ticketPool {
+		if t.OwnerID == "" {
+			remaining++
+		}
+	}
+
 	lastNum := 0
 	if len(r.drawnNumbers) > 0 {
 		lastNum = r.drawnNumbers[len(r.drawnNumbers)-1]
@@ -618,14 +634,16 @@ func (r *Room) Snapshot() RoomStateSnapshot {
 	poolCopy := make([]Ticket, len(r.ticketPool))
 	copy(poolCopy, r.ticketPool)
 	return RoomStateSnapshot{
-		Round:        r.round,
-		Status:       r.status,
-		Settings:     r.settings,
-		DrawnNumbers: drawnCopy,
-		LastNumber:   lastNum,
-		Players:      playersList,
-		Queued:       queuedList,
-		TicketPool:   poolCopy,
-		WaitingCount: waitingCount,
+		Round:         r.round,
+		Status:        r.status,
+		Settings:      r.settings,
+		DrawnNumbers:  drawnCopy,
+		LastNumber:    lastNum,
+		Players:       playersList,
+		Queued:        queuedList,
+		TicketPool:    poolCopy,
+		PoolTotal:     len(r.ticketPool),
+		PoolRemaining: remaining,
+		WaitingCount:  waitingCount,
 	}
 }

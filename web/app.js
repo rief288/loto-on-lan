@@ -2,7 +2,7 @@
   const ROLE = document.body.dataset.role || "player";
   const IS_HOST = ROLE === "host";
 
-  // 8 màu vé Lô Tô truyền thống (khớp bộ 16 tờ / 8 màu của server)
+  // 12 màu vé Lô Tô tương phản cao (khớp kho 48 tờ / 12 màu của server)
   const TICKET_COLORS = [
     { name: "Đỏ", icon: "🔴", hex: "#dc2626" },
     { name: "Xanh lá", icon: "🟢", hex: "#16a34a" },
@@ -12,6 +12,10 @@
     { name: "Hồng", icon: "🩷", hex: "#db2777" },
     { name: "Cam", icon: "🟠", hex: "#ea580c" },
     { name: "Xanh ngọc", icon: "🩵", hex: "#0d9488" },
+    { name: "Nâu đất", icon: "🟤", hex: "#92400e" },
+    { name: "Xanh navy", icon: "🔷", hex: "#1e3a8a" },
+    { name: "Xanh rêu", icon: "🌿", hex: "#4d7c0f" },
+    { name: "Xám đá", icon: "⚪", hex: "#475569" },
   ];
 
   const LEGACY_COLOR_MAP = {
@@ -152,20 +156,25 @@
     return `${getVerse(num)} — Con số ${num}!`;
   }
 
-  // ===== Audio Engine: Nhạc nền Cha-cha-cha ngũ cung Nam Bộ & SFX Lô Tô miền Tây (Web Audio API) =====
+  // ===== Audio Engine: Nhạc nền Cha-cha-cha ngũ cung Nam Bộ & SFX Lô Tô miền Tây (không chồng chéo, đúng nhịp) =====
   let soundEnabled = true;
   let bgmEnabled = IS_HOST; // Host mặc định bật làm loa chung, Player mặc định tắt tránh dội âm LAN
-  let bgmVolume = 0.3;
+  let bgmVolume = 0.28;
   let bgmDucking = false;
   let audioCtx = null;
   let bgmGain = null;
+  let sfxGain = null;
   let noiseBuffer = null;
   let bgmTimer = null;
   let bgmNextTime = 0;
   let bgmStep = 0;
-  let bgmBpm = 114;
+  let bgmBpm = 112;
+  let targetBpm = 112;
   let lastWaitingCountForSfx = 0;
+  let pendingWaitingAlert = false;
+  let waitingAlertTimer = null;
   let duckRestoreTimer = null;
+  let activeSfxNodes = [];
   let viVoice = null;
   let revealFallbackTimer = null;
   let pendingRevealNumber = 0;
@@ -210,12 +219,39 @@
         bgmGain = audioCtx.createGain();
         bgmGain.gain.value = soundEnabled && bgmEnabled ? bgmVolume : 0;
         bgmGain.connect(audioCtx.destination);
+
+        sfxGain = audioCtx.createGain();
+        sfxGain.gain.value = soundEnabled ? 0.9 : 0;
+        sfxGain.connect(audioCtx.destination);
       }
     }
     if (audioCtx && audioCtx.state === "suspended") {
       audioCtx.resume().catch(() => {});
     }
     return audioCtx;
+  }
+
+  function trackSfxNode(node) {
+    activeSfxNodes.push(node);
+    node.onended = () => {
+      const idx = activeSfxNodes.indexOf(node);
+      if (idx >= 0) activeSfxNodes.splice(idx, 1);
+    };
+  }
+
+  function stopActiveSfx() {
+    clearTimeout(waitingAlertTimer);
+    waitingAlertTimer = null;
+    const nodes = activeSfxNodes.slice();
+    activeSfxNodes = [];
+    for (const n of nodes) {
+      try {
+        n.stop();
+      } catch (_) {}
+      try {
+        n.disconnect();
+      } catch (_) {}
+    }
   }
 
   function getNoiseBuffer(ctx) {
@@ -233,11 +269,14 @@
   function applyBgmGain(immediate = false) {
     if (!audioCtx || !bgmGain) return;
     const base = soundEnabled && bgmEnabled ? bgmVolume : 0;
-    const target = bgmDucking ? base * 0.28 : base;
+    const target = bgmDucking ? base * 0.16 : base;
     if (immediate) {
       bgmGain.gain.setValueAtTime(target, audioCtx.currentTime);
     } else {
-      bgmGain.gain.setTargetAtTime(target, audioCtx.currentTime, 0.08);
+      bgmGain.gain.setTargetAtTime(target, audioCtx.currentTime, 0.06);
+    }
+    if (sfxGain) {
+      sfxGain.gain.setTargetAtTime(soundEnabled ? 0.9 : 0, audioCtx.currentTime, 0.02);
     }
   }
 
@@ -253,14 +292,12 @@
     }
   }
 
-  // Hai câu giai điệu ngũ cung Nam Bộ (Rê thứ ngũ cung: D, F, G, A, C) điệu Cha-cha-cha
+  // Hai câu giai điệu ngũ cung Nam Bộ (D, F, G, A, C) điệu Cha-cha-cha gọn, thoáng nhịp
   const BGM_MELODY = [
-    // Câu 1 (16 phách móc đơn)
     587.33, 0, 698.46, 0, 783.99, 698.46, 587.33, 0,
-    523.25, 0, 587.33, 0, 440.00, 523.25, 587.33, 0,
-    // Câu 2 (16 phách móc đơn — lên cao tạo hứng khởi)
+    523.25, 0, 587.33, 0, 440.00, 0, 587.33, 0,
     880.00, 0, 783.99, 0, 698.46, 783.99, 880.00, 0,
-    1046.50, 0, 880.00, 698.46, 783.99, 0, 587.33, 0,
+    1046.50, 0, 880.00, 0, 783.99, 0, 587.33, 0,
   ];
   const BGM_BASS = [
     146.83, 0, 0, 220.00, 146.83, 0, 220.00, 0,
@@ -269,80 +306,75 @@
     220.00, 0, 0, 196.00, 146.83, 0, 220.00, 0,
   ];
 
-  function scheduleKick(ctx, dest, time, vol = 0.38) {
+  function scheduleKick(ctx, dest, time, vol = 0.34, track = false) {
     const osc = ctx.createOscillator();
     const g = ctx.createGain();
     osc.type = "sine";
-    osc.frequency.setValueAtTime(145, time);
-    osc.frequency.exponentialRampToValueAtTime(48, time + 0.11);
+    osc.frequency.setValueAtTime(140, time);
+    osc.frequency.exponentialRampToValueAtTime(48, time + 0.1);
     g.gain.setValueAtTime(vol, time);
-    g.gain.exponentialRampToValueAtTime(0.001, time + 0.14);
+    g.gain.exponentialRampToValueAtTime(0.001, time + 0.13);
     osc.connect(g);
     g.connect(dest);
     osc.start(time);
-    osc.stop(time + 0.15);
+    osc.stop(time + 0.14);
+    if (track) trackSfxNode(osc);
   }
 
-  function scheduleMaraca(ctx, dest, time, accent = false) {
+  function scheduleMaraca(ctx, dest, time, accent = false, track = false) {
     const src = ctx.createBufferSource();
     src.buffer = getNoiseBuffer(ctx);
     const filter = ctx.createBiquadFilter();
     filter.type = "highpass";
-    filter.frequency.value = accent ? 6500 : 5200;
+    filter.frequency.value = accent ? 6800 : 5400;
     const g = ctx.createGain();
-    const dur = accent ? 0.06 : 0.038;
-    g.gain.setValueAtTime(accent ? 0.16 : 0.075, time);
+    const dur = accent ? 0.055 : 0.032;
+    g.gain.setValueAtTime(accent ? 0.13 : 0.06, time);
     g.gain.exponentialRampToValueAtTime(0.001, time + dur);
     src.connect(filter);
     filter.connect(g);
     g.connect(dest);
     src.start(time);
     src.stop(time + dur + 0.01);
+    if (track) trackSfxNode(src);
   }
 
-  function scheduleWoodblock(ctx, dest, time, freq = 920, vol = 0.12) {
+  function scheduleWoodblock(ctx, dest, time, freq = 920, vol = 0.14, track = false) {
     const osc = ctx.createOscillator();
     const g = ctx.createGain();
     osc.type = "triangle";
     osc.frequency.setValueAtTime(freq, time);
-    osc.frequency.exponentialRampToValueAtTime(freq * 0.72, time + 0.045);
+    osc.frequency.exponentialRampToValueAtTime(freq * 0.72, time + 0.04);
     g.gain.setValueAtTime(vol, time);
-    g.gain.exponentialRampToValueAtTime(0.001, time + 0.055);
+    g.gain.exponentialRampToValueAtTime(0.001, time + 0.05);
     osc.connect(g);
     g.connect(dest);
     osc.start(time);
-    osc.stop(time + 0.06);
+    osc.stop(time + 0.055);
+    if (track) trackSfxNode(osc);
   }
 
-  function scheduleOrganNote(ctx, dest, time, freq, dur = 0.19, vol = 0.11) {
+  function scheduleOrganNote(ctx, dest, time, freq, dur = 0.18, vol = 0.1, track = false) {
     const osc = ctx.createOscillator();
-    const osc2 = ctx.createOscillator();
     const g = ctx.createGain();
     osc.type = "triangle";
-    osc2.type = "sine";
     osc.frequency.setValueAtTime(freq, time);
-    osc2.frequency.setValueAtTime(freq * 2, time);
-    const g2 = ctx.createGain();
-    g2.gain.value = 0.18;
     g.gain.setValueAtTime(0.001, time);
     g.gain.linearRampToValueAtTime(vol, time + 0.012);
     g.gain.exponentialRampToValueAtTime(0.001, time + dur);
     osc.connect(g);
-    osc2.connect(g2);
-    g2.connect(g);
     g.connect(dest);
     osc.start(time);
-    osc2.start(time);
     osc.stop(time + dur + 0.02);
-    osc2.stop(time + dur + 0.02);
+    if (track) trackSfxNode(osc);
   }
 
-  function scheduleBassNote(ctx, dest, time, freq, dur = 0.22) {
+  function scheduleBassNote(ctx, dest, time, freq, dur = 0.2) {
     const osc = ctx.createOscillator();
     const g = ctx.createGain();
     osc.type = "triangle";
     osc.frequency.setValueAtTime(freq, time);
-    g.gain.setValueAtTime(0.26, time);
+    g.gain.setValueAtTime(0.22, time);
     g.gain.exponentialRampToValueAtTime(0.001, time + dur);
     osc.connect(g);
     g.connect(dest);
@@ -352,29 +384,30 @@
 
   function scheduleBgmStep(stepIdx, time) {
     if (!audioCtx || !bgmGain) return;
-    const barStep = stepIdx % 8; // 1 ô nhịp 4/4 chia 8 nốt móc đơn (Cha-cha-cha)
+    const barStep = stepIdx % 8;
     const isTense = bgmBpm >= 130;
 
-    // Trống kick kiểu Cha-cha-cha: phách 1 và phách 3
-    if (barStep === 0 || barStep === 4) {
-      scheduleKick(audioCtx, bgmGain, time, isTense ? 0.44 : 0.34);
+    // Chỉ đổi tốc độ ở đầu ô nhịp (step 0) để không bao giờ bị trật nhịp giữa chừng
+    if (barStep === 0 && bgmBpm !== targetBpm) {
+      bgmBpm = targetBpm;
     }
-    // Nhịp chập cheng / maracas Cha-cha-cha: nhấn phách 2, 4 và "4-và"
+
+    // Trống kick phách 1 & 3 (sạch sẽ, không dội với SFX)
+    if (barStep === 0 || barStep === 4) {
+      scheduleKick(audioCtx, bgmGain, time, isTense ? 0.36 : 0.3);
+    }
+    // Chập cheng / maracas Cha-cha-cha đúng phách 2, 4, 4-và
     if (barStep === 2 || barStep === 6 || barStep === 7) {
       scheduleMaraca(audioCtx, bgmGain, time, true);
-    } else {
+    } else if (barStep === 1 || barStep === 3 || barStep === 5) {
       scheduleMaraca(audioCtx, bgmGain, time, false);
-    }
-    // Tiếng gõ mõ điểm phách (tạo màu sắc sân khấu miền Tây)
-    if (barStep === 3 || (isTense && barStep === 5)) {
-      scheduleWoodblock(audioCtx, bgmGain, time, isTense ? 1050 : 860, isTense ? 0.13 : 0.08);
     }
 
     const bass = BGM_BASS[stepIdx % BGM_BASS.length];
-    if (bass) scheduleBassNote(audioCtx, bgmGain, time, bass, isTense ? 0.18 : 0.24);
+    if (bass) scheduleBassNote(audioCtx, bgmGain, time, bass, isTense ? 0.17 : 0.22);
 
     const mel = BGM_MELODY[stepIdx % BGM_MELODY.length];
-    if (mel) scheduleOrganNote(audioCtx, bgmGain, time, mel, isTense ? 0.15 : 0.21, isTense ? 0.12 : 0.1);
+    if (mel) scheduleOrganNote(audioCtx, bgmGain, time, mel, isTense ? 0.14 : 0.2, isTense ? 0.11 : 0.095);
   }
 
   function startBgm() {
@@ -382,11 +415,16 @@
     const ctx = ensureAudioCtx();
     if (!ctx) return;
     applyBgmGain();
-    bgmNextTime = ctx.currentTime + 0.05;
+    bgmBpm = targetBpm;
+    bgmNextTime = ctx.currentTime + 0.06;
     bgmTimer = setInterval(() => {
       if (!audioCtx || audioCtx.state !== "running") return;
-      const secPerStep = (60 / bgmBpm) / 2;
-      while (bgmNextTime < audioCtx.currentTime + 0.12) {
+      // Chống dồn note thành 1 cục khi tab bị giật hoặc chuyển tab
+      if (bgmNextTime < audioCtx.currentTime - 0.02) {
+        bgmNextTime = audioCtx.currentTime + 0.03;
+      }
+      while (bgmNextTime < audioCtx.currentTime + 0.1) {
+        const secPerStep = (60 / bgmBpm) / 2;
         scheduleBgmStep(bgmStep, bgmNextTime);
         bgmNextTime += secPerStep;
         bgmStep = (bgmStep + 1) % BGM_MELODY.length;
@@ -405,7 +443,7 @@
   function syncBgmState(state) {
     if (!state) return;
     const waitingCount = state.waiting_count || 0;
-    bgmBpm = waitingCount > 0 ? 138 : 114;
+    targetBpm = waitingCount > 0 ? 134 : 112;
 
     if (soundEnabled && bgmEnabled && state.status === "playing") {
       startBgm();
@@ -422,94 +460,92 @@
       : (bgmEnabled ? "🎵 Nhạc: Bật" : "🎵 Nhạc: Tắt");
   }
 
-  // ===== SFX đậm chất Lô Tô miền Tây =====
-  // Tiếng lắc bi gỗ / lồng cầu lách cách
-  function playShakeSound(durationSec = 0.65) {
+  // ===== SFX Lô Tô miền Tây (tách kênh sfxGain, hủy âm cũ trước khi phát mới để không chồng chéo) =====
+  function playShakeSound(durationSec = 0.38) {
     if (!soundEnabled) return;
     const ctx = ensureAudioCtx();
-    if (!ctx) return;
-    const now = ctx.currentTime;
-    const count = Math.max(4, Math.floor(durationSec * 12));
+    if (!ctx || !sfxGain) return;
+    stopActiveSfx();
+    const now = ctx.currentTime + 0.01;
+    const count = Math.max(4, Math.floor(durationSec * 11));
     for (let i = 0; i < count; i++) {
-      const t = now + (i / count) * durationSec + Math.random() * 0.025;
-      const freq = 620 + Math.random() * 480;
-      scheduleWoodblock(ctx, ctx.destination, t, freq, 0.11 + Math.random() * 0.07);
+      const t = now + (i / count) * durationSec;
+      const freq = 680 + (i % 3) * 140;
+      scheduleWoodblock(ctx, sfxGain, t, freq, 0.13, true);
     }
   }
 
-  // Tiếng trống — chập cheng ("tùng — xèng!") khi số bật ra
+  // Tiếng trống — chập cheng gọn khi số bật ra
   function playDrawSound() {
     if (!soundEnabled) return;
     const ctx = ensureAudioCtx();
-    if (!ctx) return;
-    const now = ctx.currentTime;
-    scheduleKick(ctx, ctx.destination, now, 0.55);
-    scheduleMaraca(ctx, ctx.destination, now + 0.08, true);
-    scheduleWoodblock(ctx, ctx.destination, now + 0.01, 740, 0.16);
-    scheduleOrganNote(ctx, ctx.destination, now + 0.08, 880, 0.22, 0.13);
+    if (!ctx || !sfxGain) return;
+    stopActiveSfx();
+    const now = ctx.currentTime + 0.01;
+    scheduleKick(ctx, sfxGain, now, 0.48, true);
+    scheduleMaraca(ctx, sfxGain, now + 0.09, true, true);
+    scheduleOrganNote(ctx, sfxGain, now + 0.09, 880, 0.2, 0.14, true);
   }
 
-  // Tiếng gõ mõ nhẹ khi đánh dấu ô số trên vé
+  // Tiếng gõ mõ nhẹ khi đánh dấu ô số trên vé (không hủy SFX gọi số của Host)
   function playStampSound() {
     if (!soundEnabled) return;
     const ctx = ensureAudioCtx();
-    if (!ctx) return;
-    scheduleWoodblock(ctx, ctx.destination, ctx.currentTime, 880, 0.16);
+    if (!ctx || !sfxGain) return;
+    scheduleWoodblock(ctx, sfxGain, ctx.currentTime + 0.005, 900, 0.15, false);
   }
 
-  // Tiếng trống dồn ngắn khi có người bắt đầu "Chờ 1 số"
+  // Tiếng trống dồn ngắn khi có người mới vào trạng thái "Chờ 1 số"
   function playWaitingAlertSound() {
     if (!soundEnabled) return;
     const ctx = ensureAudioCtx();
-    if (!ctx) return;
-    setBgmDuck(true, 900);
-    const now = ctx.currentTime;
-    for (let i = 0; i < 8; i++) {
-      const t = now + i * 0.065;
-      const vol = 0.1 + (i / 8) * 0.22;
-      scheduleKick(ctx, ctx.destination, t, vol);
-      if (i % 2 === 1) scheduleMaraca(ctx, ctx.destination, t, false);
+    if (!ctx || !sfxGain) return;
+    stopActiveSfx();
+    setBgmDuck(true, 700);
+    const now = ctx.currentTime + 0.01;
+    for (let i = 0; i < 6; i++) {
+      const t = now + i * 0.07;
+      scheduleKick(ctx, sfxGain, t, 0.14 + (i / 6) * 0.24, true);
     }
-    scheduleMaraca(ctx, ctx.destination, now + 0.54, true);
+    scheduleMaraca(ctx, sfxGain, now + 0.44, true, true);
   }
 
   // Tiếng trống lân + chiêng + vỗ tay rần rần khi KINH thành công
   function playWinSound() {
     if (!soundEnabled) return;
     const ctx = ensureAudioCtx();
-    if (!ctx) return;
-    const now = ctx.currentTime;
+    if (!ctx || !sfxGain) return;
+    stopActiveSfx();
+    const now = ctx.currentTime + 0.01;
 
-    // Giai điệu ngũ cung khai hội
     const fanfare = [587.33, 698.46, 783.99, 880.0, 1174.66];
     fanfare.forEach((f, idx) => {
-      scheduleOrganNote(ctx, ctx.destination, now + idx * 0.09, f, 0.42, 0.2);
+      scheduleOrganNote(ctx, sfxGain, now + idx * 0.09, f, 0.38, 0.19, true);
     });
 
-    // Tiếng trống lân dồn nhịp ăn mừng
     [0, 0.16, 0.32, 0.48, 0.58].forEach((offset, i) => {
-      scheduleKick(ctx, ctx.destination, now + offset, i === 4 ? 0.65 : 0.42);
+      scheduleKick(ctx, sfxGain, now + offset, i === 4 ? 0.58 : 0.36, true);
     });
-    scheduleMaraca(ctx, ctx.destination, now + 0.58, true);
+    scheduleMaraca(ctx, sfxGain, now + 0.58, true, true);
 
-    // Hiệu ứng vỗ tay rần rần (nhiều cụm bandpass noise ngắn)
-    for (let i = 0; i < 24; i++) {
-      const t = now + 0.18 + Math.random() * 1.45;
+    for (let i = 0; i < 18; i++) {
+      const t = now + 0.2 + i * 0.075;
       const src = ctx.createBufferSource();
       src.buffer = getNoiseBuffer(ctx);
       const filter = ctx.createBiquadFilter();
       filter.type = "bandpass";
-      filter.frequency.value = 1100 + Math.random() * 1500;
+      filter.frequency.value = 1200 + (i % 4) * 300;
       filter.Q.value = 1.4;
       const g = ctx.createGain();
       g.gain.setValueAtTime(0.001, t);
-      g.gain.linearRampToValueAtTime(0.09 + Math.random() * 0.06, t + 0.008);
-      g.gain.exponentialRampToValueAtTime(0.001, t + 0.075);
+      g.gain.linearRampToValueAtTime(0.09, t + 0.008);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.07);
       src.connect(filter);
       filter.connect(g);
-      g.connect(ctx.destination);
+      g.connect(sfxGain);
       src.start(t);
-      src.stop(t + 0.085);
+      src.stop(t + 0.08);
+      trackSfxNode(src);
     }
   }
 
@@ -517,14 +553,15 @@
   function playFailSound() {
     if (!soundEnabled) return;
     const ctx = ensureAudioCtx();
-    if (!ctx) return;
-    setBgmDuck(true, 1500);
-    const now = ctx.currentTime;
+    if (!ctx || !sfxGain) return;
+    stopActiveSfx();
+    setBgmDuck(true, 1450);
+    const now = ctx.currentTime + 0.01;
     const notes = [
-      { f1: 311, f2: 298, t: 0.0, dur: 0.24 },
-      { f1: 293, f2: 279, t: 0.27, dur: 0.24 },
-      { f1: 277, f2: 262, t: 0.54, dur: 0.24 },
-      { f1: 261, f2: 215, t: 0.81, dur: 0.52 },
+      { f1: 311, f2: 298, t: 0.0, dur: 0.23 },
+      { f1: 293, f2: 279, t: 0.26, dur: 0.23 },
+      { f1: 277, f2: 262, t: 0.52, dur: 0.23 },
+      { f1: 261, f2: 215, t: 0.78, dur: 0.5 },
     ];
     notes.forEach((n) => {
       const osc = ctx.createOscillator();
@@ -540,9 +577,10 @@
       g.gain.exponentialRampToValueAtTime(0.001, now + n.t + n.dur);
       osc.connect(filter);
       filter.connect(g);
-      g.connect(ctx.destination);
+      g.connect(sfxGain);
       osc.start(now + n.t);
       osc.stop(now + n.t + n.dur + 0.02);
+      trackSfxNode(osc);
     });
   }
 
@@ -554,37 +592,48 @@
     return utter;
   }
 
+  function schedulePendingWaitingAlert() {
+    if (!pendingWaitingAlert) return;
+    pendingWaitingAlert = false;
+    clearTimeout(waitingAlertTimer);
+    // Phát trống dồn SAU khi tiếng "tùng — xèng!" gọi số kết thúc để không đè lên nhau
+    waitingAlertTimer = setTimeout(() => {
+      if (currentState && currentState.status === "playing") {
+        playWaitingAlertSound();
+      }
+    }, 420);
+  }
+
   function announceAndRevealNumber(num, onReveal) {
     clearTimeout(revealFallbackTimer);
+    clearTimeout(waitingAlertTimer);
     pendingRevealNumber = num;
 
     let revealed = false;
-    const triggerReveal = () => {
+    const triggerReveal = (playAccentSfx = true) => {
       if (revealed || pendingRevealNumber !== num) return;
       revealed = true;
       clearTimeout(revealFallbackTimer);
-      playDrawSound();
-      setBgmDuck(false);
+      if (playAccentSfx) playDrawSound();
       onReveal();
+      schedulePendingWaitingAlert();
     };
 
     const voiceModeEl = document.getElementById("voiceModeSelect");
     const mode = voiceModeEl ? voiceModeEl.value : "rao";
     loadVietnameseVoice();
 
-    // Chỉ đọc khi có đúng giọng tiếng Việt thật sự
     const canSpeakVi = soundEnabled && mode !== "mute_voice" && "speechSynthesis" in window && viVoice !== null;
     if (!canSpeakVi) {
-      // Lắc bi gỗ ngắn rồi bung số kèm tiếng trống — chập cheng!
       const bigBall = document.getElementById("bigBall");
       if (bigBall) {
         bigBall.textContent = "?";
         bigBall.classList.remove("pop");
         bigBall.classList.add("rolling");
       }
-      setBgmDuck(true, 900);
-      playShakeSound(0.45);
-      revealFallbackTimer = setTimeout(triggerReveal, 480);
+      setBgmDuck(true, 950);
+      playShakeSound(0.36);
+      revealFallbackTimer = setTimeout(() => triggerReveal(true), 420);
       return;
     }
 
@@ -594,11 +643,11 @@
 
     if (mode === "fast") {
       const utter = createViUtterance(`Con số ${numWords}`, 1.08);
-      utter.onstart = triggerReveal;
-      utter.onerror = triggerReveal;
+      utter.onstart = () => triggerReveal(false);
+      utter.onerror = () => triggerReveal(true);
       utter.onend = () => setBgmDuck(false);
       window.speechSynthesis.speak(utter);
-      revealFallbackTimer = setTimeout(triggerReveal, 450);
+      revealFallbackTimer = setTimeout(() => triggerReveal(false), 450);
       return;
     }
 
@@ -613,20 +662,20 @@
       calloutPhrase.textContent = `🎤 "${getVerse(num)}..."`;
     }
 
-    playShakeSound(0.65);
+    playShakeSound(0.4);
 
     const utterVerse = createViUtterance(`Cờ ra con mấy, con mấy gì ra... ${getVerse(num)}`, 1.05);
     const utterCall = createViUtterance(`Con số ${numWords}!`, 1.02);
 
-    utterCall.onstart = triggerReveal;
-    utterCall.onerror = triggerReveal;
+    utterCall.onstart = () => triggerReveal(true);
+    utterCall.onerror = () => triggerReveal(true);
     utterCall.onend = () => setBgmDuck(false);
-    utterVerse.onerror = triggerReveal;
+    utterVerse.onerror = () => triggerReveal(true);
 
     window.speechSynthesis.speak(utterVerse);
     window.speechSynthesis.speak(utterCall);
 
-    revealFallbackTimer = setTimeout(triggerReveal, 5200);
+    revealFallbackTimer = setTimeout(() => triggerReveal(true), 5200);
   }
 
   // ===== State & LocalStorage =====
@@ -873,10 +922,15 @@
       }
     }
 
-    // Báo trống dồn khi có người mới nhảy vào trạng thái "Chờ 1 số"
+    // Xếp hàng trống dồn sau khi xướng số xong để không đè lên tiếng lắc bi / gọi số
     const nextWaiting = state.waiting_count || 0;
+    const isNewDrawPacket = state.last_number > 0 && state.last_number !== prevLast;
     if (state.status === "playing" && nextWaiting > lastWaitingCountForSfx) {
-      playWaitingAlertSound();
+      if (isNewDrawPacket) {
+        pendingWaitingAlert = true;
+      } else {
+        playWaitingAlertSound();
+      }
     }
     lastWaitingCountForSfx = state.status === "playing" ? nextWaiting : 0;
 
@@ -1256,6 +1310,10 @@
     if (waitingToolbar) {
       waitingToolbar.style.display = me && state.status === "waiting" ? "flex" : "none";
     }
+    const poolInfoHint = document.getElementById("poolInfoHint");
+    if (poolInfoHint && typeof state.pool_remaining === "number" && typeof state.pool_total === "number") {
+      poolInfoHint.textContent = `12 màu • Kho còn ${state.pool_remaining}/${state.pool_total} tờ trống (mỗi người nhận vé riêng không trùng).`;
+    }
 
     if (countBtns && me && state.status === "waiting") {
       countBtns.innerHTML = "";
@@ -1346,7 +1404,7 @@
       }).join("");
 
       const colorSelectHtml = canEdit
-        ? `<select class="color-select" data-color-select="${ticket.id}" title="Đổi màu vé (8 màu)">
+        ? `<select class="color-select" data-color-select="${ticket.id}" title="Đổi màu vé (12 màu)">
             ${TICKET_COLORS.map((c) => `<option value="${c.hex}" ${accentColor === c.hex ? "selected" : ""}>${c.icon} ${c.name}</option>`).join("")}
           </select>`
         : "";
