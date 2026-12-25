@@ -1275,6 +1275,22 @@ button, input, select {
   75% { transform: rotate(6deg); }
 }
 
+.bgm-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 4px 10px 4px 4px;
+}
+
+.bgm-slider {
+  width: 78px;
+  accent-color: var(--primary);
+  cursor: pointer;
+}
+
 .toast {
   position: fixed;
   bottom: 20px;
